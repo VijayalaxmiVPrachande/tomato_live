@@ -1,0 +1,78 @@
+server:
+  port: ${PORT:${SERVER_PORT:8080}}
+  tomcat:
+    threads:
+      max: ${TOMCAT_MAX_THREADS:32}
+    accept-count: ${TOMCAT_ACCEPT_COUNT:100}
+spring:
+  config:
+    import: optional:file:../.env[.properties],optional:file:./.env[.properties]
+  ai:
+    google:
+      genai:
+        api-key: ${GEMINI_API_KEY:}
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5433/tomato_live}
+    username: ${DATABASE_USERNAME:tomato}
+    password: ${DATABASE_PASSWORD:tomato}
+    hikari:
+      maximum-pool-size: ${DB_POOL_SIZE:20}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
+      connection-timeout: 15000
+      data-source-properties:
+        reWriteBatchedInserts: true
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+  flyway:
+    enabled: true
+  jackson:
+    deserialization:
+      accept-float-as-int: false
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+  rabbitmq:
+    host: ${RABBITMQ_HOST:localhost}
+    port: ${RABBITMQ_PORT:5672}
+    username: ${RABBITMQ_USERNAME:guest}
+    password: ${RABBITMQ_PASSWORD:guest}
+    publisher-confirm-type: correlated
+    publisher-returns: true
+springdoc:
+  swagger-ui:
+    path: /docs
+management:
+  endpoints:
+    web:
+      base-path: /
+      path-mapping:
+        health: health
+  endpoint:
+    health:
+      show-details: never
+  health:
+    db:
+      enabled: false
+    redis:
+      enabled: false
+    rabbit:
+      enabled: false
+app:
+  jwt:
+    secret: ${JWT_SECRET:local-development-secret-change-before-deploy-0000000000000000}
+  eval:
+    enabled: ${EVAL_ACTORS_ENABLED:false}
+  payment:
+    webhook-secret: ${PAYMENT_WEBHOOK_SECRET:whsec_aiopen_r2_test}
+  dispatch:
+    radius-km: ${DISPATCH_RADIUS_KM:3,5,8}
+    offline-seconds: ${RIDER_OFFLINE_SECONDS:60}
+    offer-timeout-seconds: ${OFFER_TIMEOUT_SECONDS:30}
+    offered-cooldown-seconds: ${RIDER_REOFFER_COOLDOWN_SECONDS:120}
+  tracking:
+    road-factor: ${ETA_ROAD_FACTOR:1.3}
+    speed-km-per-hour: ${ETA_SPEED_KM_PER_HOUR:25}
+    prep-minutes: ${ETA_PREP_MINUTES:15}
