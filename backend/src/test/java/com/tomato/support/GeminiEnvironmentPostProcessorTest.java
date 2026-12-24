@@ -2,6 +2,7 @@ package com.tomato.support;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.tomato.common.DeploymentEnvironmentPostProcessor;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.env.YamlPropertySourceLoader;
@@ -19,9 +20,11 @@ class GeminiEnvironmentPostProcessorTest {
                 new ClassPathResource("application.yml"));
         applicationProperties.forEach(environment.getPropertySources()::addLast);
 
-        new GeminiEnvironmentPostProcessor().postProcessEnvironment(environment, new SpringApplication());
+        new DeploymentEnvironmentPostProcessor().postProcessEnvironment(environment, new SpringApplication());
 
         assertThat(environment.containsProperty("spring.ai.model.chat")).isFalse();
         assertThat(environment.getProperty("spring.ai.google.genai.api-key")).isEmpty();
+        assertThat(environment.getProperty("spring.autoconfigure.exclude"))
+                .contains("org.springframework.ai.model.google.genai.autoconfigure.chat.GoogleGenAiChatAutoConfiguration");
     }
 }

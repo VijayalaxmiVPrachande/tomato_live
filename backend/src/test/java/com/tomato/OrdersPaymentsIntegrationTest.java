@@ -193,7 +193,9 @@ class OrdersPaymentsIntegrationTest {
         jdbc.update("INSERT INTO offers (id, order_id, rider_id, status, expires_at) VALUES (?, ?, ?, 'ACCEPTED', now() + interval '30 seconds')",
                 offerId, restaurantOrderId, rider.id());
         jdbc.update("UPDATE orders SET assigned_rider_id = ? WHERE id = ?", rider.id(), restaurantOrderId);
-        assertThat(changeStatus(restaurant.token(), restaurantOrderId, "CANCELLED").getStatusCode()).isEqualTo(HttpStatus.OK);
+        var cancelled = changeStatus(restaurant.token(), restaurantOrderId, "CANCELLED");
+        assertThat(cancelled.getStatusCode()).withFailMessage("Restaurant cancellation returned %s", cancelled.getBody())
+                .isEqualTo(HttpStatus.OK);
         assertThat(jdbc.queryForObject("SELECT status FROM offers WHERE id = ?", String.class, offerId)).isEqualTo("CANCELLED");
         assertThat(jdbc.queryForObject("SELECT active_load FROM riders WHERE id = ?", Integer.class, rider.id())).isZero();
         assertThat(changeStatus(restaurant.token(), restaurantOrderId, "CANCELLED").getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
@@ -246,7 +248,9 @@ class OrdersPaymentsIntegrationTest {
         Actor otherRider = rider();
         assertThat(changeStatus(otherRider.token(), orderId, "PICKED_UP").getStatusCode()).isEqualTo(HttpStatus.FORBIDDEN);
         assertThat(changeStatus(rider.token(), orderId, "PICKED_UP").getStatusCode()).isEqualTo(HttpStatus.OK);
-        assertThat(changeStatus(rider.token(), orderId, "DELIVERED").getStatusCode()).isEqualTo(HttpStatus.OK);
+        var delivered = changeStatus(rider.token(), orderId, "DELIVERED");
+        assertThat(delivered.getStatusCode()).withFailMessage("Rider delivery returned %s", delivered.getBody())
+                .isEqualTo(HttpStatus.OK);
         assertThat(jdbc.queryForObject("SELECT status FROM offers WHERE id = ?", String.class, offerId)).isEqualTo("COMPLETED");
         assertThat(jdbc.queryForObject("SELECT active_load FROM riders WHERE id = ?", Integer.class, rider.id())).isZero();
     }

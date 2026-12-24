@@ -23,39 +23,58 @@ public class DispatchService {
     private final JdbcTemplate jdbc;
     private final RiderLocationService locations;
     private final DispatchOutbox outbox;
+    private final DispatchWakeup wakeup;
     private final ApplicationEventPublisher events;
     private final List<Double> radii;
     private final long offerSeconds;
     private final long cooldownSeconds;
+    private final long maxRetryMinutes;
 
-    public DispatchService(JdbcTemplate jdbc, RiderLocationService locations, DispatchOutbox outbox, ApplicationEventPublisher events,
+    public DispatchService(JdbcTemplate jdbc, RiderLocationService locations, DispatchOutbox outbox, DispatchWakeup wakeup, ApplicationEventPublisher events,
                            @Value("${app.dispatch.radius-km:3,5,8}") String radiusText,
                            @Value("${app.dispatch.offer-timeout-seconds:30}") long offerSeconds,
-                           @Value("${app.dispatch.offered-cooldown-seconds:120}") long cooldownSeconds) {
+                           @Value("${app.dispatch.offered-cooldown-seconds:120}") long cooldownSeconds,
+                           @Value("${app.dispatch.max-retry-minutes:15}") long maxRetryMinutes) {
         this.jdbc = jdbc; this.locations = locations; this.outbox = outbox;
+        this.wakeup = wakeup;
         this.events = events;
         this.radii = java.util.Arrays.stream(radiusText.split(",")).map(String::trim).map(Double::parseDouble).toList();
         if (radii.isEmpty() || radii.stream().anyMatch(value -> value <= 0))
             throw new IllegalArgumentException("Dispatch radii must be positive");
         this.offerSeconds = offerSeconds;
         this.cooldownSeconds = cooldownSeconds;
+        this.maxRetryMinutes = maxRetryMinutes;
     }
 
     @RabbitListener(queues = DispatchRabbitConfig.READY)
     @Transactional
-    public void onDispatch(DispatchOrder message) { process(message.orderId(), message.attempt()); }
+    public void onDispatch(DispatchOrder message) { process(message.orderId(), message.attempt(), message.wake()); }
 
     @Transactional
     public void process(UUID orderId, int attempt) {
+        process(orderId, attempt, false);
+    }
+
+    @Transactional
+    public void process(UUID orderId, int attempt, boolean wake) {
         List<Order> rows = jdbc.query("SELECT o.id,o.status,o.assigned_rider_id,o.dispatch_attempt, " +
+                        "o.updated_at, " +
                         "ST_Y(r.location::geometry) AS lat,ST_X(r.location::geometry) AS lng " +
                         "FROM orders o JOIN restaurants r ON r.id=o.restaurant_id WHERE o.id=? FOR UPDATE OF o",
                 (rs, n) -> new Order(rs.getObject("id", UUID.class), rs.getString("status"),
                         rs.getObject("assigned_rider_id", UUID.class), rs.getInt("dispatch_attempt"),
-                        rs.getDouble("lat"), rs.getDouble("lng")), orderId);
+                        rs.getTimestamp("updated_at").toInstant(), rs.getDouble("lat"), rs.getDouble("lng")), orderId);
         if (rows.isEmpty()) return;
         Order order = rows.getFirst();
-        if (!order.status().equals("READY") || order.assignedRiderId() != null || attempt != order.attempt()) return;
+        if (!order.status().equals("READY") || order.assignedRiderId() != null || attempt != order.attempt()) {
+            if (wake) wakeup.resumed(orderId, attempt);
+            return;
+        }
+        if (java.time.Duration.between(order.updatedAt(), Instant.now()).toMinutes() >= maxRetryMinutes && !wake) {
+            wakeup.stopped(orderId, attempt);
+            return;
+        }
+        if (wake) wakeup.resumed(orderId, attempt);
         Integer active = jdbc.queryForObject("SELECT count(*) FROM offers WHERE order_id=? AND status IN ('PENDING','ACCEPTED')",
                 Integer.class, orderId);
         if (active != null && active > 0) return;
@@ -186,9 +205,14 @@ public class DispatchService {
     private void release(UUID riderId) {
         int changed = jdbc.update("UPDATE riders SET active_load=active_load-1 WHERE id=? AND active_load>0", riderId);
         if (changed != 1) throw new IllegalStateException("Offer slot was already released");
+        wakeup.wakeStoppedOrders();
     }
 
-    private record Order(UUID id, String status, UUID assignedRiderId, int attempt, double lat, double lng) {}
+    private record Order(UUID id, String status, UUID assignedRiderId, int attempt, Instant updatedAt, double lat, double lng) {
+        private Order(UUID id, String status, UUID assignedRiderId, int attempt, double lat, double lng) {
+            this(id, status, assignedRiderId, attempt, Instant.EPOCH, lat, lng);
+        }
+    }
     private record Offer(UUID orderId, UUID riderId) {}
     private record ReadyOrder(int attempt) {}
     private record Candidate(NearbyRider rider, int load) {}

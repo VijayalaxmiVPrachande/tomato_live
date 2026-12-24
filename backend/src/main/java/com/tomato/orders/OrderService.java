@@ -26,6 +26,7 @@ import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
+import com.tomato.dispatch.DispatchWakeup;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
@@ -33,8 +34,11 @@ public class OrderService {
     private final JdbcTemplate jdbc;
     private final DispatchOutbox outbox;
     private final ApplicationEventPublisher events;
+    private final DispatchWakeup dispatchWakeup;
 
-    public OrderService(JdbcTemplate jdbc, DispatchOutbox outbox, ApplicationEventPublisher events) { this.jdbc = jdbc; this.outbox = outbox; this.events = events; }
+    public OrderService(JdbcTemplate jdbc, DispatchOutbox outbox, ApplicationEventPublisher events, DispatchWakeup dispatchWakeup) {
+        this.jdbc = jdbc; this.outbox = outbox; this.events = events; this.dispatchWakeup = dispatchWakeup;
+    }
 
     public record CreateResult(OrderResponse order, boolean created) {}
     private record LockedOrder(UUID id, UUID customerId, UUID restaurantId, UUID assignedRiderId,
@@ -212,6 +216,7 @@ public class OrderService {
                     "WHERE id = ? AND active_load > 0", riderId);
             if (released != 1) throw new IllegalStateException("Active offer had no reserved rider load");
         }
+        if (!riderIds.isEmpty()) dispatchWakeup.wakeStoppedOrders();
     }
 
     private long calculateTotal(List<ItemRequest> items) {

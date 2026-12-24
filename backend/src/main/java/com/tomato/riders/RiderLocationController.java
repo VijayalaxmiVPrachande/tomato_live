@@ -1,6 +1,7 @@
 package com.tomato.riders;
 
 import com.tomato.common.ApiException;
+import com.tomato.dispatch.DispatchWakeup;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.DecimalMax;
 import jakarta.validation.constraints.DecimalMin;
@@ -23,7 +24,10 @@ import io.swagger.v3.oas.annotations.Operation;
 public class RiderLocationController {
     private final RiderLocationService locations;
     private final TrackingService tracking;
-    public RiderLocationController(RiderLocationService locations, TrackingService tracking) { this.locations = locations; this.tracking = tracking; }
+    private final DispatchWakeup dispatchWakeup;
+    public RiderLocationController(RiderLocationService locations, TrackingService tracking, DispatchWakeup dispatchWakeup) {
+        this.locations = locations; this.tracking = tracking; this.dispatchWakeup = dispatchWakeup;
+    }
 
     public record LocationRequest(@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") Double lat,
                                   @NotNull @DecimalMin("-180.0") @DecimalMax("180.0") Double lng) {}
@@ -36,6 +40,7 @@ public class RiderLocationController {
         if (!role.equals("RIDER")) throw new ApiException(403, "Only riders can update a rider location");
         if (!actorId.equals(id)) throw new ApiException(403, "Rider may update only their own location");
         locations.update(id, request.lat(), request.lng());
+        dispatchWakeup.wakeStoppedOrders();
         tracking.locationPing(id, request.lat(), request.lng());
         return Map.of("status", "ok");
     }

@@ -16,9 +16,13 @@ public class DispatchOutbox {
     }
 
     public UUID dispatch(UUID orderId, int attempt) {
+        return dispatch(orderId, attempt, false);
+    }
+
+    public UUID dispatch(UUID orderId, int attempt, boolean wake) {
         UUID id = UUID.randomUUID();
-        jdbc.update("INSERT INTO dispatch_outbox (id,event_type,order_id,attempt) VALUES (?,'DISPATCH_ORDER',?,?)",
-                id, orderId, attempt);
+        jdbc.update("INSERT INTO dispatch_outbox (id,event_type,order_id,attempt,wake_requested) " +
+                "VALUES (?,'DISPATCH_ORDER',?,?,?)", id, orderId, attempt, wake);
         events.publishEvent(new OutboxEnqueued(id));
         return id;
     }

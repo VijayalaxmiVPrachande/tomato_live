@@ -40,14 +40,17 @@ The default database URL uses `localhost:5433`; Compose maps that to container p
 
 | Variable | Purpose | Local default |
 |---|---|---|
-| `DATABASE_URL` | JDBC URL | `jdbc:postgresql://localhost:5433/tomato_live` |
-| `DATABASE_NAME`, `DATABASE_USERNAME`, `DATABASE_PASSWORD` | Compose database setup | `tomato_live`, `tomato`, `tomato` |
-| `REDIS_HOST`, `REDIS_PORT` | Redis connection | `localhost`, `6379` |
-| `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD` | RabbitMQ connection | `localhost`, `5672`, `guest`, `guest` |
+| `DATABASE_URL` | JDBC local URL or Neon `postgresql://` URL (converted to JDBC with `sslmode=require`) | `jdbc:postgresql://localhost:5433/tomato_live` |
+| `DATABASE_USERNAME`, `DATABASE_PASSWORD` | Local Compose credentials; Neon credentials can come from its URL | `tomato`, `tomato` |
+| `REDIS_URL` | Redis or TLS Redis connection URL | `redis://localhost:6379` |
+| `REDIS_HOST`, `REDIS_PORT` | Local Redis fallback | `localhost`, `6379` |
+| `RABBITMQ_URL` | CloudAMQP `amqps://` URL | `amqp://guest:guest@localhost:5672/` |
+| `RABBITMQ_HOST`, `RABBITMQ_PORT`, `RABBITMQ_USERNAME`, `RABBITMQ_PASSWORD` | Local RabbitMQ fallback | `localhost`, `5672`, `guest`, `guest` |
 | `JWT_SECRET` | JWT signing key | Set in `.env` |
-| `PAYMENT_WEBHOOK_SECRET` | HMAC key for payment callbacks | Local example value in `.env.example` |
+| `PAYMENT_WEBHOOK_SECRET` | HMAC key for payment callbacks | Placeholder in `.env.example` |
 | `EVAL_ACTORS_ENABLED` | Enables `/api/eval/actors` | `false` |
 | `GEMINI_API_KEY` | Gemini Developer API key | Empty in `.env.example` |
+| `PORT` | HTTP port supplied by Render | `8080` |
 | `GEMINI_MODEL` | Gemini model ID | `gemini-3.8-flash` |
 | `ETA_ROAD_FACTOR`, `ETA_SPEED_KM_PER_HOUR`, `ETA_PREP_MINUTES` | ETA assumptions | `1.3`, `25`, `15` |
 | `DISPATCH_RADIUS_KM` | Search radii | `3,5,8` |
@@ -133,9 +136,27 @@ Defaults are 100 riders, 300 orders spread across 120 seconds, rider capacity 2,
 
 For the constrained local run, build the image from `backend/` and attach the app to the Compose network with a 512 MB memory limit and 0.5 CPU. The PostgreSQL URL inside the container must use `postgres:5432`; Redis and RabbitMQ hosts must be `redis` and `rabbitmq`.
 
-## Deployment and limits
+## Render deployment
 
-The intended free-tier deployment uses a Docker app on Render, PostGIS PostgreSQL on Neon, and RabbitMQ on CloudAMQP with Redis-compatible storage on Render. Deployment is not configured here; verify current free-tier limits before choosing plans. The backend uses a single in-memory SSE hub, straight-line ETA rather than road routing, and Redis presence only. With provider failures or overload, support returns a template from database facts. Order/payment amounts are integer units; currency denomination is not specified by the project contract.
+Create a Render **Web Service** with the repository's Docker runtime, set **Root Directory** to `backend`, leave the Dockerfile path as `Dockerfile`, and set the health check path to `/health`. The Dockerfile builds the jar in a Maven/Java 25 stage and runs it on Java 21. It sets a 320 MB heap, Serial GC, two compiler threads, and level-one JIT compilation for a 512 MB instance. Render supplies `PORT`; the application binds to it. `/health` is a database-independent liveness endpoint.
+
+Create a Neon database with PostGIS, a CloudAMQP instance, and a Render Key Value instance. Set these service environment variables in Render; use the exact connection URLs each provider supplies:
+
+| Variable | Render value |
+|---|---|
+| `DATABASE_URL` | Neon `postgresql://USER:PASSWORD@HOST/DB` URL. The application converts it to JDBC and enforces `sslmode=require`. |
+| `RABBITMQ_URL` | CloudAMQP `amqps://...` connection URL. |
+| `REDIS_URL` | Render Key Value connection URL (`redis://` or TLS `rediss://`, as supplied). |
+| `JWT_SECRET` | Random secret with at least 32 bytes. |
+| `PAYMENT_WEBHOOK_SECRET` | The payment provider's webhook HMAC secret. |
+| `EVAL_ACTORS_ENABLED` | `false` in deployment. |
+| `GEMINI_API_KEY` | Optional; omit or leave empty to use the support template. |
+
+Spring uses one RabbitMQ connection with a small channel cache, one listener by default and at most two consumers, below CloudAMQP's 20-connection free limit. Normal dispatch retries stop 15 minutes after READY; a rider location ping or a released offer slot wakes stopped orders. The retry schedule and offer timeout are delayed RabbitMQ messages, so idle retry scheduling does not poll PostgreSQL. CloudAMQP's free message quota can still be exceeded by sustained dispatch volume; monitor usage before relying on the free plan.
+
+Flyway installs PostGIS with `CREATE EXTENSION IF NOT EXISTS postgis` before applying the schema. Neon supports this extension. If the Neon role cannot create extensions, run `CREATE EXTENSION IF NOT EXISTS postgis;` once in the Neon SQL Editor using the target database owner, then redeploy. No other manual migration step is expected.
+
+The backend uses a single in-memory SSE hub, so multiple Render instances do not share SSE subscribers. ETA is straight-line distance rather than road routing. With provider failures or overload, support returns a template from database facts. Order/payment amounts are integer units; currency denomination is not specified by the project contract.
 
 ## How AI was used
 

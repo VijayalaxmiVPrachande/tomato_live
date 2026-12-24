@@ -6,6 +6,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.tomato.dispatch.DispatchMessages.DispatchOrder;
 import com.tomato.dispatch.DispatchRabbitConfig;
 import com.tomato.dispatch.DispatchService;
+import com.tomato.dispatch.DispatchWakeup;
 import com.tomato.riders.RiderLocationService;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
@@ -86,6 +87,7 @@ class DispatchIntegrationTest {
     @Autowired TestRestTemplate http;
     @Autowired JdbcTemplate jdbc;
     @Autowired DispatchService dispatch;
+    @Autowired DispatchWakeup dispatchWakeup;
     @Autowired StringRedisTemplate redisTemplate;
     @Autowired RabbitTemplate rabbitTemplate;
     @Autowired ObjectMapper mapper;
@@ -93,7 +95,8 @@ class DispatchIntegrationTest {
 
     @BeforeEach
     void clearRedisLocations() {
-        redisTemplate.delete(List.of(RiderLocationService.POSITIONS, RiderLocationService.LAST_SEEN));
+        redisTemplate.delete(List.of(RiderLocationService.POSITIONS, RiderLocationService.LAST_SEEN,
+                DispatchWakeup.STOPPED_ORDERS, "dispatch:stopped-wake-lock"));
     }
 
     @Test
@@ -261,6 +264,40 @@ class DispatchIntegrationTest {
         assertThat(offers(orderId)).isZero();
         assertThat(jdbc.queryForObject("SELECT count(*) FROM dispatch_outbox WHERE order_id=? " +
                 "AND event_type='DISPATCH_ORDER' AND attempt>=1", Integer.class, orderId)).isGreaterThanOrEqualTo(1);
+    }
+
+    @Test
+    void retriesStopAfterFifteenMinutesAndRiderPingWakesTheOrder() {
+        UUID orderId = readyOrder();
+        jdbc.update("UPDATE orders SET updated_at=now()-interval '16 minutes' WHERE id=?", orderId);
+        int attempt = jdbc.queryForObject("SELECT dispatch_attempt FROM orders WHERE id=?", Integer.class, orderId);
+        dispatch.process(orderId, attempt);
+        assertThat(redisTemplate.opsForSet().isMember(com.tomato.dispatch.DispatchWakeup.STOPPED_ORDERS,
+                orderId + ":" + attempt)).isTrue();
+        int dispatchRowsAtStop = jdbc.queryForObject("SELECT count(*) FROM dispatch_outbox WHERE order_id=? " +
+                "AND event_type='DISPATCH_ORDER'", Integer.class, orderId);
+
+        Actor rider = rider(1);
+        ping(rider, LAT, LNG);
+        awaitOfferCount(orderId, 1);
+        UUID offerId = jdbc.queryForObject("SELECT id FROM offers WHERE order_id=? AND status='PENDING'", UUID.class, orderId);
+        assertThat(accept(rider, offerId).getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(jdbc.queryForObject("SELECT assigned_rider_id FROM orders WHERE id=?", UUID.class, orderId))
+                .isEqualTo(rider.id());
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM dispatch_outbox WHERE order_id=? " +
+                "AND event_type='DISPATCH_ORDER'", Integer.class, orderId)).isGreaterThan(dispatchRowsAtStop);
+        assertThat(redisTemplate.opsForSet().isMember(com.tomato.dispatch.DispatchWakeup.STOPPED_ORDERS,
+                orderId + ":" + attempt)).isFalse();
+    }
+
+    @Test
+    void staleRedisWakeMarkerIsDiscardedWhenOrderDoesNotExist() {
+        String marker = UUID.randomUUID() + ":2";
+        redisTemplate.opsForSet().add(DispatchWakeup.STOPPED_ORDERS, marker);
+
+        dispatchWakeup.wakeStoppedOrders();
+
+        assertThat(redisTemplate.opsForSet().isMember(DispatchWakeup.STOPPED_ORDERS, marker)).isFalse();
     }
 
     @Test

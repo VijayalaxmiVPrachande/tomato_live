@@ -54,11 +54,11 @@ public class DispatchOutboxPublisher {
     public void publishOne(UUID id) {
         int previousAttempts=0;
         try {
-            Outbox row = jdbc.queryForObject("SELECT id,event_type,order_id,offer_id,attempt,publish_attempts " +
+            Outbox row = jdbc.queryForObject("SELECT id,event_type,order_id,offer_id,attempt,publish_attempts,wake_requested " +
                             "FROM dispatch_outbox WHERE id = ? AND published_at IS NULL",
                     (rs, n) -> new Outbox(rs.getObject("id", UUID.class), rs.getString("event_type"),
                             rs.getObject("order_id", UUID.class), rs.getObject("offer_id", UUID.class),
-                            rs.getInt("attempt"), rs.getInt("publish_attempts")), id);
+                            rs.getInt("attempt"), rs.getInt("publish_attempts"), rs.getBoolean("wake_requested")), id);
             if (row == null) return;
             previousAttempts=row.publishAttempts();
             Object payload;
@@ -67,8 +67,8 @@ public class DispatchOutboxPublisher {
                 payload = new OfferTimeout(row.orderId(), row.offerId());
                 destination = DispatchRabbitConfig.TIMEOUT_DELAY;
             } else {
-                payload = new DispatchOrder(row.orderId(), row.attempt());
-                destination = switch (row.attempt()) {
+                payload = new DispatchOrder(row.orderId(), row.attempt(), row.wake());
+                destination = row.wake() ? DispatchRabbitConfig.READY : switch (row.attempt()) {
                     case 1 -> DispatchRabbitConfig.DELAY_5;
                     case 2 -> DispatchRabbitConfig.DELAY_10;
                     case 3 -> DispatchRabbitConfig.DELAY_20;
@@ -105,6 +105,6 @@ public class DispatchOutboxPublisher {
         return text.length() <= 1000 ? text : text.substring(0, 1000);
     }
 
-    private record Outbox(UUID id, String type, UUID orderId, UUID offerId, int attempt, int publishAttempts) {}
+    private record Outbox(UUID id, String type, UUID orderId, UUID offerId, int attempt, int publishAttempts, boolean wake) {}
     private record Pending(UUID id, Instant nextPublishAt) {}
 }
