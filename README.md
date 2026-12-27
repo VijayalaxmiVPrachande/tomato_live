@@ -57,6 +57,8 @@ The default database URL uses `localhost:5433`; Compose maps that to container p
 | `RIDER_OFFLINE_SECONDS` | Rider presence timeout | `60` |
 | `OFFER_TIMEOUT_SECONDS` | Offer lifetime | `30` |
 | `RIDER_REOFFER_COOLDOWN_SECONDS` | Same rider/order cooldown | `120` |
+| `RATE_LIMIT_REQUESTS_PER_MINUTE` | Requests allowed per minute per client IP on login, registration, and support | `120` |
+| `RATE_LIMIT_WINDOW_SECONDS` | Rate limit window length in seconds | `60` |
 
 ## API use
 
@@ -99,6 +101,26 @@ Use the returned `token` as `Authorization: Bearer <token>` on authenticated cal
 | `GET /docs` | Public | Swagger UI |
 
 Order responses include `id`, `status`, and integer `total`. All API errors use `timestamp`, `status`, `error`, `message`, `path`, and `validationErrors`.
+
+### Rate limiting
+
+`POST /api/auth/login`, `POST /api/auth/register`, and `POST /api/support/ask` share a limit of 120 requests per minute per client IP by default. Set `RATE_LIMIT_REQUESTS_PER_MINUTE` and `RATE_LIMIT_WINDOW_SECONDS` to change the limit. A rejected request returns HTTP 429 in the common error format. Orders, rider locations, offers, eval actors, and tracking are not rate limited. Behind a proxy, the app uses the first address in `X-Forwarded-For`, then `X-Real-IP`, then the connection address.
+
+This loop sends login attempts until it receives the rate limit response, then prints the HTTP status and common error body:
+
+```sh
+for i in $(seq 1 121); do
+  status=$(curl -sS -o /tmp/tomato-rate-limit.json -w '%{http_code}' \
+    -H 'Content-Type: application/json' \
+    -d '{"email":"missing@example.test","password":"wrong-password"}' \
+    http://localhost:8080/api/auth/login)
+  if [ "$status" = "429" ]; then
+    printf 'HTTP %s\n' "$status"
+    cat /tmp/tomato-rate-limit.json
+    break
+  fi
+done
+```
 
 ### Payment webhook signature
 

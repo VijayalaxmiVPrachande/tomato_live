@@ -81,3 +81,6 @@ app:
     road-factor: ${ETA_ROAD_FACTOR:1.3}
     speed-km-per-hour: ${ETA_SPEED_KM_PER_HOUR:25}
     prep-minutes: ${ETA_PREP_MINUTES:15}
+  rate-limit:
+    requests-per-minute: ${RATE_LIMIT_REQUESTS_PER_MINUTE:120}
+    window-seconds: ${RATE_LIMIT_WINDOW_SECONDS:60}

@@ -20,7 +20,7 @@ public class SecurityConfig {
     @Bean PasswordEncoder passwordEncoder() { return new BCryptPasswordEncoder(); }
 
     @Bean SecurityFilterChain securityFilterChain(HttpSecurity http, JwtAuthenticationFilter jwt,
-                                                   ObjectMapper mapper) throws Exception {
+                                                   ApiRateLimitFilter rateLimit, ObjectMapper mapper) throws Exception {
         return http.csrf(csrf -> csrf.disable()).cors(Customizer.withDefaults())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
@@ -42,7 +42,8 @@ public class SecurityConfig {
                             mapper.writeValue(response.getOutputStream(), new ErrorBody(Instant.now(), 403,
                                     "Forbidden", "Access is denied", request.getRequestURI(), Map.of()));
                         }))
-                .addFilterBefore(jwt, UsernamePasswordAuthenticationFilter.class).build();
+                .addFilterBefore(jwt, UsernamePasswordAuthenticationFilter.class)
+                .addFilterBefore(rateLimit, JwtAuthenticationFilter.class).build();
     }
 
     private record ErrorBody(Instant timestamp, int status, String error, String message, String path,

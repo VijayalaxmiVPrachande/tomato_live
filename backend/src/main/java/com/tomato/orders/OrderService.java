@@ -52,7 +52,15 @@ public class OrderService {
         if (!exists("SELECT EXISTS (SELECT 1 FROM restaurants WHERE id = ?)", request.restaurant_id()))
             throw new ApiException(404, "Restaurant was not found");
 
-        long total = calculateTotal(request.items());
+        if (request.delivery_location() == null) {
+            LocationResponse restaurantLocation = jdbc.queryForObject(
+                    "SELECT ST_Y(location::geometry), ST_X(location::geometry) FROM restaurants WHERE id = ?",
+                    (rs, row) -> new LocationResponse(rs.getDouble(1), rs.getDouble(2)), request.restaurant_id());
+            request = new CreateOrderRequest(request.restaurant_id(), request.items(),
+                    new OrderController.LocationRequest(restaurantLocation.lat(), restaurantLocation.lng()), request.total());
+        }
+
+        long total = request.total() == null ? calculateTotal(request.items()) : request.total();
         String requestHash = requestHash(request);
         UUID id = UUID.randomUUID();
         String insert = """
@@ -234,6 +242,7 @@ public class OrderService {
             ByteArrayOutputStream bytes = new ByteArrayOutputStream();
             try (DataOutputStream data = new DataOutputStream(bytes)) {
                 data.writeUTF(request.restaurant_id().toString());
+                data.writeLong(request.total() == null ? calculateTotal(request.items()) : request.total());
                 data.writeInt(request.items().size());
                 for (ItemRequest item : request.items()) {
                     data.writeUTF(item.name().trim());

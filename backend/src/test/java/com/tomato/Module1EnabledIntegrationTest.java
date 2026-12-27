@@ -189,10 +189,60 @@ class Module1EnabledIntegrationTest {
         assertThat(health.getBody()).containsEntry("status", "UP");
     }
 
+    @Test
+    void loginRegisterAndSupportAreLimitedPerClientIpWithCommon429Body() {
+        String unknownEmail = email();
+        String loginIp = "198.51.100.41";
+        for (int i = 0; i < 120; i++) {
+            var response = postFromIp("/api/auth/login", Map.of("email", unknownEmail, "password", "wrong-password"),
+                    loginIp, null);
+            assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+        }
+        var loginLimited = postFromIp("/api/auth/login", Map.of("email", unknownEmail, "password", "wrong-password"),
+                loginIp, null);
+        assertThat(loginLimited.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertErrorShape(loginLimited.getBody(), 429, "/api/auth/login");
+        assertThat(postFromIp("/api/auth/login", Map.of("email", unknownEmail, "password", "wrong-password"),
+                "198.51.100.42", null).getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
+
+        String duplicateEmail = email();
+        register(duplicateEmail);
+        String registerIp = "198.51.100.43";
+        Map<String, Object> duplicateRegistration = Map.of("email", duplicateEmail,
+                "password", "strong-password-123", "role", "CUSTOMER");
+        for (int i = 0; i < 120; i++) {
+            assertThat(postFromIp("/api/auth/register", duplicateRegistration, registerIp, null).getStatusCode())
+                    .isEqualTo(HttpStatus.CONFLICT);
+        }
+        var registerLimited = postFromIp("/api/auth/register", duplicateRegistration, registerIp, null);
+        assertThat(registerLimited.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertErrorShape(registerLimited.getBody(), 429, "/api/auth/register");
+
+        String customerEmail = email();
+        register(customerEmail);
+        String supportToken = login(customerEmail);
+        String supportIp = "198.51.100.44";
+        for (int i = 0; i < 120; i++) {
+            assertThat(postFromIp("/api/support/ask", Map.of(), supportIp, supportToken).getStatusCode())
+                    .isEqualTo(HttpStatus.BAD_REQUEST);
+        }
+        var supportLimited = postFromIp("/api/support/ask", Map.of(), supportIp, supportToken);
+        assertThat(supportLimited.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
+        assertErrorShape(supportLimited.getBody(), 429, "/api/support/ask");
+    }
+
     private ResponseEntity<Map> adminProbe(String token) {
         HttpHeaders headers = new HttpHeaders();
         headers.setBearerAuth(token);
         return http.exchange(url("/api/admin/probe"), HttpMethod.GET, new HttpEntity<>(headers), Map.class);
+    }
+
+    private ResponseEntity<Map> postFromIp(String path, Map<String, Object> body, String ip, String token) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.set("X-Forwarded-For", ip);
+        if (token != null) headers.setBearerAuth(token);
+        return http.exchange(url(path), HttpMethod.POST, new HttpEntity<>(body, headers), Map.class);
     }
 
     private void assertUnauthorizedToken(String token) {

@@ -1,16 +1,8 @@
 package com.tomato.orders;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import jakarta.validation.Valid;
-import jakarta.validation.constraints.DecimalMax;
-import jakarta.validation.constraints.DecimalMin;
-import jakarta.validation.constraints.Max;
-import jakarta.validation.constraints.Min;
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.NotEmpty;
 import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.NotNull;
-import jakarta.validation.constraints.PositiveOrZero;
-import jakarta.validation.constraints.Size;
 import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
@@ -31,17 +23,17 @@ import io.swagger.v3.oas.annotations.Operation;
 @RequestMapping("/api/orders")
 public class OrderController {
     private final OrderService orders;
+    private final OrderRequestParser requestParser;
 
-    public OrderController(OrderService orders) { this.orders = orders; }
+    public OrderController(OrderService orders, OrderRequestParser requestParser) {
+        this.orders = orders;
+        this.requestParser = requestParser;
+    }
 
-    public record ItemRequest(@NotBlank @Size(max = 200) String name,
-                              @Min(1) @Max(10000) int qty,
-                              @NotNull @PositiveOrZero Long price) {}
-    public record LocationRequest(@NotNull @DecimalMin("-90.0") @DecimalMax("90.0") Double lat,
-                                  @NotNull @DecimalMin("-180.0") @DecimalMax("180.0") Double lng) {}
-    public record CreateOrderRequest(@NotNull UUID restaurant_id,
-                                     @NotEmpty @Size(max = 100) List<@Valid ItemRequest> items,
-                                     @NotNull @Valid LocationRequest delivery_location) {}
+    public record ItemRequest(String name, int qty, Long price) {}
+    public record LocationRequest(Double lat, Double lng) {}
+    public record CreateOrderRequest(UUID restaurant_id, List<ItemRequest> items,
+                                     LocationRequest delivery_location, Long total) {}
     public record ChangeStatusRequest(@NotNull OrderStatus status) {}
     public record ItemResponse(String name, int qty, long price) {}
     public record LocationResponse(double lat, double lng) {}
@@ -50,10 +42,11 @@ public class OrderController {
                                 LocationResponse delivery_location, List<ItemResponse> items) {}
 
     @PostMapping
-    @Operation(summary="Create an idempotent order", description="The customer must send Idempotency-Key. Item prices are integer units; the order starts PLACED and unpaid.")
+    @Operation(summary="Create an idempotent order", description="The customer must send Idempotency-Key. Accepts common aliases for restaurant, item and delivery fields. Item prices are whole-number units; the order starts PLACED and unpaid.")
     public ResponseEntity<OrderResponse> create(@AuthenticationPrincipal UUID customerId,
                                                 @RequestHeader(value = "Idempotency-Key", required = false) String key,
-                                                @Valid @RequestBody CreateOrderRequest request) {
+                                                @RequestBody JsonNode body) {
+        CreateOrderRequest request = requestParser.parse(body);
         OrderService.CreateResult result = orders.create(customerId, key, request);
         return ResponseEntity.status(result.created() ? HttpStatus.CREATED : HttpStatus.OK).body(result.order());
     }

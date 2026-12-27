@@ -80,6 +80,87 @@ class OrdersPaymentsIntegrationTest {
     }
 
     @Test
+    void acceptsCurrentAndCommonOrderRequestShapes() {
+        Actor customer = customer();
+        Actor restaurant = restaurant();
+        String restaurantId = restaurant.id().toString();
+        List<Map<String, Object>> shapes = List.of(
+                Map.of("restaurant_id", restaurantId,
+                        "items", List.of(Map.of("name", "Soup", "qty", 2, "price", 40)),
+                        "delivery_location", Map.of("lat", 12.975, "lng", 77.598)),
+                Map.of("restaurantId", restaurantId,
+                        "items", List.of(Map.of("quantity", 2, "unit_price", 40)),
+                        "delivery", Map.of("lat", 12.976, "lng", 77.599)),
+                Map.of("restaurant", Map.of("id", restaurantId),
+                        "items", List.of(Map.of("count", 2, "amount", 40)),
+                        "customer_location", Map.of("lat", 12.977, "lng", 77.600)),
+                Map.of("restaurant", restaurantId,
+                        "items", List.of(Map.of("qty", 2, "price", 40)),
+                        "location", Map.of("lat", 12.978, "lng", 77.601)),
+                Map.of("restaurant_id", restaurantId,
+                        "items", List.of(Map.of("price", 80)),
+                        "lat", 12.979, "lng", 77.602),
+                Map.of("restaurantId", restaurantId, "total", 80),
+                Map.of("restaurant", restaurantId, "amount", 80,
+                        "delivery_location", Map.of("lat", 12.980, "lng", 77.603))
+        );
+
+        for (int i = 0; i < shapes.size(); i++) {
+            final int shapeIndex = i;
+            var response = postOrder(customer.token(), "request-shape-" + i, shapes.get(i));
+            assertThat(response.getStatusCode()).withFailMessage("Request shape %s returned %s", i, response.getBody())
+                    .isEqualTo(HttpStatus.CREATED);
+            assertThat(response.getBody()).containsEntry("status", "PLACED").containsEntry("total", 80);
+            List<Map<String, Object>> items = (List<Map<String, Object>>) response.getBody().get("items");
+            assertThat(items).hasSize(1).first().satisfies(item -> {
+                assertThat(item).containsEntry("name", shapeIndex == 0 ? "Soup" : "item")
+                        .containsEntry("qty", shapeIndex == 4 || shapeIndex == 5 || shapeIndex == 6 ? 1 : 2);
+                long expectedPrice = shapeIndex == 5 || shapeIndex == 6 || shapeIndex == 4 ? 80 : 40;
+                assertThat(((Number) item.get("price")).longValue()).isEqualTo(expectedPrice);
+            });
+            Map<String, Object> point = (Map<String, Object>) response.getBody().get("delivery_location");
+            if (i == 5) {
+                assertThat((Double) point.get("lat")).isCloseTo(12.9716, org.assertj.core.data.Offset.offset(0.00001));
+                assertThat((Double) point.get("lng")).isCloseTo(77.5946, org.assertj.core.data.Offset.offset(0.00001));
+            } else {
+                int expectedCoordinate = i == 0 ? 975 : i == 1 ? 976 : i == 2 ? 977 : i == 3 ? 978 : i == 4 ? 979 : 980;
+                assertThat((Double) point.get("lat")).isCloseTo(12 + expectedCoordinate / 1000.0,
+                        org.assertj.core.data.Offset.offset(0.00001));
+                double expectedLng = i == 0 ? 77.598 : i == 1 ? 77.599 : i == 2 ? 77.600 :
+                        i == 3 ? 77.601 : i == 4 ? 77.602 : 77.603;
+                assertThat((Double) point.get("lng")).isCloseTo(expectedLng,
+                        org.assertj.core.data.Offset.offset(0.00001));
+            }
+        }
+
+        Map<String, Object> canonical = orderBody(restaurant.id(), 25L, 2);
+        var first = postOrder(customer.token(), "ignored-extra-field", canonical);
+        Map<String, Object> withExtra = new HashMap<>(canonical);
+        withExtra.put("client_note", "ignored by the API");
+        var repeated = postOrder(customer.token(), "ignored-extra-field", withExtra);
+        assertThat(first.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(repeated.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(repeated.getBody().get("id")).isEqualTo(first.getBody().get("id"));
+
+        Map<String, Object> mismatch = new HashMap<>(canonical);
+        mismatch.put("total", 51);
+        var declaredTotal = postOrder(customer.token(), "declared-total", mismatch);
+        assertThat(declaredTotal.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(declaredTotal.getBody()).containsEntry("total", 51);
+
+        Map<String, Object> declaredAmount = new HashMap<>(canonical);
+        declaredAmount.put("amount", 52);
+        var amountOrder = postOrder(customer.token(), "declared-amount", declaredAmount);
+        assertThat(amountOrder.getStatusCode()).isEqualTo(HttpStatus.CREATED);
+        assertThat(amountOrder.getBody()).containsEntry("total", 52);
+        UUID amountOrderId = uuid(amountOrder.getBody(), "id");
+        assertThat(sendWebhook(webhookBody("stored-total-wrong-amount", amountOrderId, 50),
+                Instant.now().getEpochSecond()).getStatusCode()).isEqualTo(HttpStatus.CONFLICT);
+        assertThat(sendWebhook(webhookBody("stored-total-correct-amount", amountOrderId, 52),
+                Instant.now().getEpochSecond()).getStatusCode()).isEqualTo(HttpStatus.OK);
+    }
+
+    @Test
     void idempotencyReturnsOriginalAndRejectsChangedBody() {
         Actor customer = customer();
         Actor restaurant = restaurant();
