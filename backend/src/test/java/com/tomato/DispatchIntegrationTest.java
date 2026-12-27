@@ -31,6 +31,8 @@ import org.awaitility.Awaitility;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.BeforeEach;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.rabbit.core.RabbitAdmin;
+import org.springframework.amqp.rabbit.listener.RabbitListenerEndpointRegistry;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.client.TestRestTemplate;
@@ -90,13 +92,23 @@ class DispatchIntegrationTest {
     @Autowired DispatchWakeup dispatchWakeup;
     @Autowired StringRedisTemplate redisTemplate;
     @Autowired RabbitTemplate rabbitTemplate;
+    @Autowired RabbitAdmin rabbitAdmin;
+    @Autowired RabbitListenerEndpointRegistry listenerRegistry;
     @Autowired ObjectMapper mapper;
     @LocalServerPort int port;
 
     @BeforeEach
-    void clearRedisLocations() {
+    void clearDispatchState() {
+        listenerRegistry.stop();
+        jdbc.execute("TRUNCATE payment_events, dispatch_outbox, order_status_history, order_items, offers, " +
+                "orders, restaurants, riders, users RESTART IDENTITY CASCADE");
+        List.of(DispatchRabbitConfig.READY, DispatchRabbitConfig.TIMEOUT, DispatchRabbitConfig.DLQ,
+                DispatchRabbitConfig.DELAY_5, DispatchRabbitConfig.DELAY_10, DispatchRabbitConfig.DELAY_20,
+                DispatchRabbitConfig.DELAY_30, DispatchRabbitConfig.TIMEOUT_DELAY)
+                .forEach(queue -> rabbitAdmin.purgeQueue(queue));
         redisTemplate.delete(List.of(RiderLocationService.POSITIONS, RiderLocationService.LAST_SEEN,
                 DispatchWakeup.STOPPED_ORDERS, "dispatch:stopped-wake-lock"));
+        listenerRegistry.start();
     }
 
     @Test
@@ -108,6 +120,122 @@ class DispatchIntegrationTest {
         awaitOfferCount(orderId, 1);
         assertThat(offers(orderId)).isEqualTo(1);
         assertThat(load(rider.id())).isEqualTo(1);
+    }
+
+    @Test
+    void dispatchStatusIsPublicAndContainsOnlyAggregateFields() {
+        var response = http.getForEntity(url("/api/dispatch/status"), Map.class);
+        assertThat(response.getStatusCode()).isEqualTo(HttpStatus.OK);
+        assertThat(response.getBody()).containsOnlyKeys("ready_waiting", "riders_online", "surge_level",
+                "surge_enabled", "batching_enabled", "batched_assignments", "rate_limit_per_minute");
+        assertThat(response.getBody()).containsEntry("surge_enabled", true).containsEntry("batching_enabled", true)
+                .containsEntry("rate_limit_per_minute", 120);
+    }
+
+    @Test
+    void manyParallelDispatchesWithSurgeAndBatchingKeepAssignmentAndCapacityInvariants() throws Exception {
+        assertThat(dispatch.surgeEnabled()).isTrue();
+        assertThat(dispatch.batchingEnabled()).isTrue();
+        Actor restaurant = restaurant();
+        List<Actor> riders = List.of(rider(2), rider(2), rider(2), rider(2), rider(2));
+        riders.forEach(rider -> ping(rider, LAT, LNG));
+        List<UUID> orders = new java.util.ArrayList<>();
+        for (int i = 0; i < 10; i++) orders.add(readyOrder(customer(), restaurant));
+        jdbc.update("UPDATE orders SET dispatch_attempt=0 WHERE id IN (" +
+                String.join(",", java.util.Collections.nCopies(orders.size(), "?")) + ")", orders.toArray());
+
+        CountDownLatch ready = new CountDownLatch(orders.size());
+        CountDownLatch start = new CountDownLatch(1);
+        try (var pool = Executors.newFixedThreadPool(orders.size())) {
+            List<java.util.concurrent.Future<?>> calls = new java.util.ArrayList<>();
+            for (UUID orderId : orders) {
+                calls.add(pool.submit(() -> {
+                    ready.countDown();
+                    if (!start.await(10, TimeUnit.SECONDS)) throw new IllegalStateException("Dispatch start timed out");
+                    dispatch.process(orderId, 0);
+                    return null;
+                }));
+            }
+            assertThat(ready.await(10, TimeUnit.SECONDS)).isTrue();
+            start.countDown();
+            for (var call : calls) call.get(20, TimeUnit.SECONDS);
+        }
+        Awaitility.await().atMost(10, TimeUnit.SECONDS).untilAsserted(() ->
+                assertThat(jdbc.queryForObject("SELECT count(*) FROM offers WHERE order_id IN (" +
+                        String.join(",", java.util.Collections.nCopies(orders.size(), "?")) + ") " +
+                        "AND status IN ('PENDING','ACCEPTED')", Integer.class, orders.toArray())).isEqualTo(10));
+
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM (SELECT order_id FROM offers " +
+                "WHERE status IN ('PENDING','ACCEPTED') AND order_id IN (" +
+                String.join(",", java.util.Collections.nCopies(orders.size(), "?")) + ") GROUP BY order_id " +
+                "HAVING count(*)>1) q", Integer.class, orders.toArray())).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM riders WHERE active_load>capacity", Integer.class)).isZero();
+        assertThat(jdbc.queryForObject("SELECT count(*) FROM offers WHERE status='ACCEPTED' AND updated_at>expires_at " +
+                "AND order_id IN (" + String.join(",", java.util.Collections.nCopies(orders.size(), "?")) + ")",
+                Integer.class, orders.toArray())).isZero();
+    }
+
+    @Test
+    void batchingPrefersSameRestaurantRiderWhenTheyHaveFreeCapacity() {
+        Actor customer = customer();
+        Actor restaurant = restaurant();
+        Actor batchRider = rider(2);
+        Actor nearerRider = rider(2);
+        ping(batchRider, LAT + 0.01, LNG);
+        UUID firstOrder = readyOrder(customer, restaurant);
+        awaitOfferCount(firstOrder, 1);
+        UUID firstOffer = pendingOfferId(firstOrder);
+        assertThat(pendingOfferRider(firstOrder)).isEqualTo(batchRider.id());
+        assertThat(accept(batchRider, firstOffer).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ping(nearerRider, LAT, LNG);
+        UUID secondOrder = readyOrder(customer, restaurant);
+        awaitOfferCount(secondOrder, 1);
+        assertThat(pendingOfferRider(secondOrder)).isEqualTo(batchRider.id());
+        UUID secondOffer = pendingOfferId(secondOrder);
+        assertThat(accept(batchRider, secondOffer).getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map assigned = http.exchange(url("/api/orders/" + secondOrder), HttpMethod.GET,
+                new HttpEntity<>(headers(customer.token())), Map.class).getBody();
+        assertThat(assigned).containsEntry("assigned_rider_id", batchRider.id().toString())
+                .containsEntry("batch_id", firstOrder.toString());
+    }
+
+    @Test
+    void batchingFallsBackWhenSameRestaurantRiderHasNoCapacity() {
+        Actor customer = customer();
+        Actor restaurant = restaurant();
+        Actor fullBatchRider = rider(1);
+        Actor availableRider = rider(2);
+        ping(fullBatchRider, LAT + 0.01, LNG);
+        UUID firstOrder = readyOrder(customer, restaurant);
+        awaitOfferCount(firstOrder, 1);
+        assertThat(accept(fullBatchRider, pendingOfferId(firstOrder)).getStatusCode()).isEqualTo(HttpStatus.OK);
+
+        ping(availableRider, LAT, LNG);
+        UUID secondOrder = readyOrder(customer, restaurant);
+        awaitOfferCount(secondOrder, 1);
+        assertThat(pendingOfferRider(secondOrder)).isEqualTo(availableRider.id());
+        assertThat(accept(availableRider, pendingOfferId(secondOrder)).getStatusCode()).isEqualTo(HttpStatus.OK);
+        Map assigned = http.exchange(url("/api/orders/" + secondOrder), HttpMethod.GET,
+                new HttpEntity<>(headers(customer.token())), Map.class).getBody();
+        assertThat(assigned).containsEntry("assigned_rider_id", availableRider.id().toString()).containsEntry("batch_id", null);
+    }
+
+    @Test
+    void surgeUsesWidestRadiusWhenWaitingOrderRatioExceedsThreshold() {
+        assertThat(dispatch.surgeEnabled()).isTrue();
+        Actor restaurant = restaurant();
+        UUID oldest = readyOrder(customer(), restaurant);
+        UUID next = readyOrder(customer(), restaurant);
+        Actor distantRider = rider(2);
+        ping(distantRider, LAT + 0.055, LNG);
+        jdbc.update("UPDATE orders SET dispatch_attempt=0 WHERE id IN (?,?)", oldest, next);
+        assertThat(dispatch.dispatchMetrics().surgeLevel()).isGreaterThan(1.0);
+
+        dispatch.process(oldest, 0);
+
+        awaitOfferCount(oldest, 1);
+        assertThat(pendingOfferRider(oldest)).isEqualTo(distantRider.id());
     }
 
     @Test
@@ -351,6 +479,40 @@ class DispatchIntegrationTest {
         } catch (Exception ex) {
             throw new IllegalStateException("Could not prepare test order", ex);
         }
+    }
+
+    private UUID readyOrder(Actor customer, Actor restaurant) {
+        try {
+            Map<String, Object> body = new HashMap<>();
+            body.put("restaurant_id", restaurant.id().toString());
+            body.put("items", List.of(Map.of("name", "Meal", "qty", 1, "price", 100)));
+            body.put("delivery_location", Map.of("lat", LAT, "lng", LNG));
+            HttpHeaders headers = headers(customer.token());
+            headers.set("Idempotency-Key", UUID.randomUUID().toString());
+            Map created = http.postForObject(url("/api/orders"), new HttpEntity<>(body, headers), Map.class);
+            UUID id = UUID.fromString((String) created.get("id"));
+            byte[] webhook = mapper.writeValueAsBytes(Map.of("id", "evt-" + UUID.randomUUID(),
+                    "type", "payment.succeeded", "data", Map.of("order_id", id.toString(), "amount", 100)));
+            HttpHeaders paymentHeaders = new HttpHeaders();
+            paymentHeaders.setContentType(MediaType.APPLICATION_JSON);
+            paymentHeaders.set("X-Signature", signature(webhook, Instant.now().getEpochSecond()));
+            http.exchange(url("/api/payments/webhook"), HttpMethod.POST, new HttpEntity<>(webhook, paymentHeaders), Map.class);
+            changeStatus(restaurant.token(), id, "ACCEPTED");
+            changeStatus(restaurant.token(), id, "READY");
+            return id;
+        } catch (Exception ex) {
+            throw new IllegalStateException("Could not prepare test order", ex);
+        }
+    }
+
+    private UUID pendingOfferId(UUID orderId) {
+        return jdbc.queryForObject("SELECT id FROM offers WHERE order_id=? AND status='PENDING' ORDER BY created_at LIMIT 1",
+                UUID.class, orderId);
+    }
+
+    private UUID pendingOfferRider(UUID orderId) {
+        return jdbc.queryForObject("SELECT rider_id FROM offers WHERE order_id=? AND status='PENDING' ORDER BY created_at LIMIT 1",
+                UUID.class, orderId);
     }
 
     private UUID pendingOffer(UUID riderId, UUID orderId) {

@@ -192,14 +192,14 @@ class Module1EnabledIntegrationTest {
     @Test
     void loginRegisterAndSupportAreLimitedPerClientIpWithCommon429Body() {
         String unknownEmail = email();
-        String loginIp = "198.51.100.41";
+        String loginIp = "198.51.100.41, 198.51.100.99";
         for (int i = 0; i < 120; i++) {
             var response = postFromIp("/api/auth/login", Map.of("email", unknownEmail, "password", "wrong-password"),
                     loginIp, null);
             assertThat(response.getStatusCode()).isEqualTo(HttpStatus.UNAUTHORIZED);
         }
         var loginLimited = postFromIp("/api/auth/login", Map.of("email", unknownEmail, "password", "wrong-password"),
-                loginIp, null);
+                "198.51.100.41, 203.0.113.77", null);
         assertThat(loginLimited.getStatusCode()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS);
         assertErrorShape(loginLimited.getBody(), 429, "/api/auth/login");
         assertThat(postFromIp("/api/auth/login", Map.of("email", unknownEmail, "password", "wrong-password"),

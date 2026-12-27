@@ -39,7 +39,7 @@ public class OrderController {
     public record LocationResponse(double lat, double lng) {}
     public record OrderResponse(UUID id, OrderStatus status, long total, UUID customer_id,
                                 UUID restaurant_id, UUID assigned_rider_id, Instant paid_at,
-                                LocationResponse delivery_location, List<ItemResponse> items) {}
+                                LocationResponse delivery_location, List<ItemResponse> items, UUID batch_id) {}
 
     @PostMapping
     @Operation(summary="Create an idempotent order", description="The customer must send Idempotency-Key. Accepts common aliases for restaurant, item and delivery fields. Item prices are whole-number units; the order starts PLACED and unpaid.")

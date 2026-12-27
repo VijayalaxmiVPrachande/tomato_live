@@ -191,7 +191,7 @@ public class OrderService {
 
     private OrderResponse loadOrder(UUID orderId) {
         return jdbc.query("""
-                SELECT o.id, o.status, o.total, o.customer_id, o.restaurant_id, o.assigned_rider_id, o.paid_at,
+                SELECT o.id, o.status, o.total, o.customer_id, o.restaurant_id, o.assigned_rider_id, o.paid_at, o.batch_id,
                        ST_Y(o.delivery_location::geometry) AS lat, ST_X(o.delivery_location::geometry) AS lng,
                        i.name AS item_name, i.qty AS item_qty, i.price AS item_price
                 FROM orders o LEFT JOIN order_items i ON i.order_id = o.id
@@ -205,13 +205,14 @@ public class OrderService {
             UUID restaurantId = rs.getObject("restaurant_id", UUID.class);
             UUID riderId = rs.getObject("assigned_rider_id", UUID.class);
             Instant paidAt = instant(rs.getTimestamp("paid_at"));
+            UUID batchId = rs.getObject("batch_id", UUID.class);
             LocationResponse location = new LocationResponse(rs.getDouble("lat"), rs.getDouble("lng"));
             List<ItemResponse> items = new ArrayList<>();
             do {
                 if (rs.getString("item_name") != null)
                     items.add(new ItemResponse(rs.getString("item_name"), rs.getInt("item_qty"), rs.getLong("item_price")));
             } while (rs.next());
-            return new OrderResponse(id, status, total, customerId, restaurantId, riderId, paidAt, location, items);
+            return new OrderResponse(id, status, total, customerId, restaurantId, riderId, paidAt, location, items, batchId);
         }, orderId);
     }
 

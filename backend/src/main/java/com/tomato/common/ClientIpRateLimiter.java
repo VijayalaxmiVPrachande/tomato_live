@@ -39,4 +39,6 @@ public class ClientIpRateLimiter {
         }
         return allowed.get();
     }
+
+    public int requestLimit() { return requestLimit; }
 }

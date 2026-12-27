@@ -59,6 +59,10 @@ The default database URL uses `localhost:5433`; Compose maps that to container p
 | `RIDER_REOFFER_COOLDOWN_SECONDS` | Same rider/order cooldown | `120` |
 | `RATE_LIMIT_REQUESTS_PER_MINUTE` | Requests allowed per minute per client IP on login, registration, and support | `120` |
 | `RATE_LIMIT_WINDOW_SECONDS` | Rate limit window length in seconds | `60` |
+| `SUPPORT_MODEL_TIMEOUT_SECONDS` | Gemini support call deadline before data-based template fallback | `8` |
+| `DISPATCH_SURGE_ENABLED` | Enables surge-aware radius and oldest-order selection | `true` |
+| `DISPATCH_SURGE_THRESHOLD` | Surge level threshold for widest-radius search | `1.0` |
+| `DISPATCH_BATCHING_ENABLED` | Prefers a same-restaurant rider with capacity | `true` |
 
 ## API use
 
@@ -97,14 +101,15 @@ Use the returned `token` as `Authorization: Bearer <token>` on authenticated cal
 | `POST /api/payments/webhook` | Signed request, no JWT | Payment event described below |
 | `POST /api/support/ask` | Owning customer | `{"order_id":"uuid","question":"Where is my order?"}` |
 | `POST /api/eval/actors` | Public only when `EVAL_ACTORS_ENABLED=true` | Creates up to 500 actors per category; disabled mode returns 404 |
+| `GET /api/dispatch/status` | Public | Aggregate dispatch, surge, batching, and rate-limit status |
 | `GET /health` | Public | Liveness response; dependency health indicators are disabled |
 | `GET /docs` | Public | Swagger UI |
 
-Order responses include `id`, `status`, and integer `total`. All API errors use `timestamp`, `status`, `error`, `message`, `path`, and `validationErrors`.
+Order responses include `id`, `status`, and integer `total`. Orders in a dispatch batch also include nullable `batch_id`, which points to the first order in that batch. All API errors use `timestamp`, `status`, `error`, `message`, `path`, and `validationErrors`.
 
 ### Rate limiting
 
-`POST /api/auth/login`, `POST /api/auth/register`, and `POST /api/support/ask` share a limit of 120 requests per minute per client IP by default. Set `RATE_LIMIT_REQUESTS_PER_MINUTE` and `RATE_LIMIT_WINDOW_SECONDS` to change the limit. A rejected request returns HTTP 429 in the common error format. Orders, rider locations, offers, eval actors, and tracking are not rate limited. Behind a proxy, the app uses the first address in `X-Forwarded-For`, then `X-Real-IP`, then the connection address.
+`POST /api/auth/login`, `POST /api/auth/register`, and `POST /api/support/ask` share a limit of 120 requests per minute per client IP by default. Set `RATE_LIMIT_REQUESTS_PER_MINUTE` and `RATE_LIMIT_WINDOW_SECONDS` to change the limit. A rejected request returns HTTP 429 in the common error format. Orders, rider locations, offers, eval actors, and tracking are not rate limited. Behind a proxy, the app uses the first address in `X-Forwarded-For`, or the connection address when that header is absent.
 
 This loop sends login attempts until it receives the rate limit response, then prints the HTTP status and common error body:
 
@@ -179,6 +184,44 @@ Spring uses one RabbitMQ connection with a small channel cache, one listener by 
 Flyway installs PostGIS with `CREATE EXTENSION IF NOT EXISTS postgis` before applying the schema. Neon supports this extension. If the Neon role cannot create extensions, run `CREATE EXTENSION IF NOT EXISTS postgis;` once in the Neon SQL Editor using the target database owner, then redeploy. No other manual migration step is expected.
 
 The backend uses a single in-memory SSE hub, so multiple Render instances do not share SSE subscribers. ETA is straight-line distance rather than road routing. With provider failures or overload, support returns a template from database facts. Order/payment amounts are integer units; currency denomination is not specified by the project contract.
+
+## Live deployment
+
+The live service is at <https://tomato-live-3kfl.onrender.com>. Check [health](https://tomato-live-3kfl.onrender.com/health) for liveness and open [API docs](https://tomato-live-3kfl.onrender.com/docs) for endpoint contracts. The smoke test requires `EVAL_ACTORS_ENABLED` and `PAYMENT_WEBHOOK_SECRET` to be configured in the deployment environment. Keep their values private.
+
+Use the owning customer's JWT to follow an order over SSE:
+
+```sh
+curl -N -H "Authorization: Bearer $TOKEN" \
+  https://tomato-live-3kfl.onrender.com/api/orders/ORDER_UUID/track
+```
+
+## Bonus features
+
+Rate limiting defaults to 120 requests per minute per client IP across login, registration, and support. Change it with `RATE_LIMIT_REQUESTS_PER_MINUTE` and `RATE_LIMIT_WINDOW_SECONDS`. The following loop sends login requests until it prints a 429 response:
+
+```sh
+for i in $(seq 1 121); do
+  status=$(curl -sS -o /tmp/tomato-rate-limit.json -w '%{http_code}' \
+    -H 'Content-Type: application/json' \
+    -d '{"email":"missing@example.test","password":"wrong-password"}' \
+    https://tomato-live-3kfl.onrender.com/api/auth/login)
+  if [ "$status" = "429" ]; then
+    printf 'HTTP %s\n' "$status"
+    cat /tmp/tomato-rate-limit.json
+    break
+  fi
+done
+```
+
+Batching prefers a nearby rider who already holds a READY, unpicked order from the same restaurant and has free capacity. The second order includes the first order's ID as `batch_id`. Surge compares READY unassigned orders with online riders who have free capacity. Above `DISPATCH_SURGE_THRESHOLD`, dispatch searches the widest radius first, halves the re-offer cooldown, and serves the oldest waiting order first. `DISPATCH_BATCHING_ENABLED` and `DISPATCH_SURGE_ENABLED` switch batching and surge behavior off independently. `GET /api/dispatch/status` is public and returns aggregate counts and switch values without personal data.
+
+## Known limitations
+
+- The free Render plan has 0.1 CPU and is slow under heavy load.
+- SSE connections are held in memory on one app instance.
+- Redis rider positions are lost when Redis restarts.
+- Rate-limit counters are held in each app process and reset on restart.
 
 ## How AI was used
 

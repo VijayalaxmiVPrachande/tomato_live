@@ -24,7 +24,7 @@ public class SecurityConfig {
         return http.csrf(csrf -> csrf.disable()).cors(Customizer.withDefaults())
                 .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/auth/**", "/api/eval/actors", "/api/payments/webhook", "/docs", "/docs/**", "/swagger-ui/**",
+                        .requestMatchers("/api/auth/**", "/api/eval/actors", "/api/payments/webhook", "/api/dispatch/status", "/docs", "/docs/**", "/swagger-ui/**",
                                 "/v3/api-docs/**", "/health").permitAll()
                         .requestMatchers(HttpMethod.POST, "/api/orders").hasRole("CUSTOMER")
                         .requestMatchers("/api/admin/**").hasRole("ADMIN")

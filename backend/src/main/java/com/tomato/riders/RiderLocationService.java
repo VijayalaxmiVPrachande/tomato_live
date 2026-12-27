@@ -1,7 +1,9 @@
 package com.tomato.riders;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import java.nio.charset.StandardCharsets;
 import org.springframework.beans.factory.annotation.Value;
@@ -63,6 +65,23 @@ public class RiderLocationService {
                     result.getDistance() == null ? Double.MAX_VALUE : result.getDistance().getValue())));
         }
         return riders;
+    }
+
+    public Set<UUID> onlineRiderIds() {
+        long cutoff = System.currentTimeMillis() - offlineMillis;
+        redis.execute(PRUNE, List.of(LAST_SEEN, POSITIONS), Long.toString(cutoff));
+        Set<String> ids = redis.opsForZSet().rangeByScore(LAST_SEEN, cutoff, Double.POSITIVE_INFINITY);
+        if (ids == null || ids.isEmpty()) return Set.of();
+        Set<UUID> result = new HashSet<>(ids.size());
+        for (String id : ids) {
+            try {
+                result.add(UUID.fromString(id));
+            } catch (IllegalArgumentException invalid) {
+                redis.opsForZSet().remove(LAST_SEEN, id);
+                redis.opsForGeo().remove(POSITIONS, id);
+            }
+        }
+        return result;
     }
 
     public Location current(UUID riderId) {

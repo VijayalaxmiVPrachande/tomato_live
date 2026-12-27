@@ -1,5 +1,6 @@
 server:
   port: ${PORT:${SERVER_PORT:8080}}
+  forward-headers-strategy: framework
   tomcat:
     threads:
       max: ${TOMCAT_MAX_THREADS:32}
@@ -77,6 +78,9 @@ app:
     offline-seconds: ${RIDER_OFFLINE_SECONDS:60}
     offer-timeout-seconds: ${OFFER_TIMEOUT_SECONDS:30}
     offered-cooldown-seconds: ${RIDER_REOFFER_COOLDOWN_SECONDS:120}
+    surge-enabled: ${DISPATCH_SURGE_ENABLED:true}
+    surge-threshold: ${DISPATCH_SURGE_THRESHOLD:1.0}
+    batching-enabled: ${DISPATCH_BATCHING_ENABLED:true}
   tracking:
     road-factor: ${ETA_ROAD_FACTOR:1.3}
     speed-km-per-hour: ${ETA_SPEED_KM_PER_HOUR:25}
@@ -84,3 +88,5 @@ app:
   rate-limit:
     requests-per-minute: ${RATE_LIMIT_REQUESTS_PER_MINUTE:120}
     window-seconds: ${RATE_LIMIT_WINDOW_SECONDS:60}
+  support:
+    model-timeout-seconds: ${SUPPORT_MODEL_TIMEOUT_SECONDS:8}

@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import re
 import sys
 import threading
 import time
@@ -12,6 +13,9 @@ import uuid
 
 
 WEBHOOK_SECRET = "whsec_aiopen_r2_test"
+LAST_STATUS = None
+LAST_BODY = b""
+SENSITIVE_VALUES = set()
 
 
 class SmokeFailure(Exception):
@@ -20,6 +24,8 @@ class SmokeFailure(Exception):
 
 def request(base, method, path, body=None, token=None, headers=None, timeout=20,
             raw_body=None, accept=None):
+    global LAST_STATUS, LAST_BODY
+    LAST_STATUS, LAST_BODY = None, b""
     data = raw_body
     request_headers = {"Accept": accept or "application/json"}
     if body is not None:
@@ -33,9 +39,11 @@ def request(base, method, path, body=None, token=None, headers=None, timeout=20,
     req = urllib.request.Request(base + path, data=data, headers=request_headers, method=method)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as response:
-            return response.status, response.read()
+            LAST_STATUS, LAST_BODY = response.status, response.read()
+            return LAST_STATUS, LAST_BODY
     except urllib.error.HTTPError as exc:
-        return exc.code, exc.read()
+        LAST_STATUS, LAST_BODY = exc.code, exc.read()
+        return LAST_STATUS, LAST_BODY
 
 
 def json_request(base, method, path, body=None, token=None, headers=None, timeout=20):
@@ -44,12 +52,56 @@ def json_request(base, method, path, body=None, token=None, headers=None, timeou
         value = json.loads(raw) if raw else {}
     except (UnicodeDecodeError, json.JSONDecodeError):
         value = {}
+    collect_tokens(value)
     return status, value
+
+
+def collect_tokens(value):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if "token" in key.lower() and isinstance(child, str) and child:
+                SENSITIVE_VALUES.add(child)
+            collect_tokens(child)
+    elif isinstance(value, list):
+        for child in value:
+            collect_tokens(child)
+
+
+def safe_response_body(raw):
+    try:
+        value = json.loads(raw) if raw else None
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        value = None
+    if value is not None:
+        def redact(item):
+            if isinstance(item, dict):
+                return {key: "[REDACTED]" if any(word in key.lower() for word in
+                        ("token", "secret", "password", "api_key")) else redact(child)
+                        for key, child in item.items()}
+            if isinstance(item, list):
+                return [redact(child) for child in item]
+            if isinstance(item, str):
+                return redact_text(item)
+            return item
+        return json.dumps(redact(value), ensure_ascii=False)
+    return redact_text(raw.decode("utf-8", "replace")) if raw else "<empty response body>"
+
+
+def redact_text(text):
+    for value in sorted(SENSITIVE_VALUES, key=len, reverse=True):
+        text = text.replace(value, "[REDACTED]")
+    return re.sub(r"eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", "[REDACTED]", text)
+
+
+def fail(reason):
+    status = str(LAST_STATUS) if LAST_STATUS is not None else "unavailable"
+    body = safe_response_body(LAST_BODY)
+    raise SmokeFailure(reason + " (HTTP " + status + "; response body: " + body + ")")
 
 
 def require(condition, reason):
     if not condition:
-        raise SmokeFailure(reason)
+        fail(reason)
 
 
 def bearer_call(base, method, path, body, token):
@@ -76,7 +128,7 @@ def health_check(base):
         except (OSError, ValueError, urllib.error.URLError) as exc:
             last = type(exc).__name__
         time.sleep(3)
-    raise SmokeFailure("health did not become UP within 3 minutes (" + last + ")")
+    fail("health did not become UP within 3 minutes (" + last + ")")
 
 
 def run(base):
@@ -185,7 +237,9 @@ def run(base):
     try:
         stream = urllib.request.urlopen(sse_req, timeout=15)
     except urllib.error.HTTPError as exc:
-        raise SmokeFailure("customer SSE connection returned HTTP " + str(exc.code))
+        global LAST_STATUS, LAST_BODY
+        LAST_STATUS, LAST_BODY = exc.code, exc.read()
+        fail("customer SSE connection failed")
 
     def read_events():
         try:
@@ -241,10 +295,17 @@ def run(base):
 
     support_code, support = json_request(base, "POST", "/api/support/ask",
                                          {"order_id": order_id, "question": "Where is my order?"},
-                                         customer["token"], timeout=45)
+                                         customer["token"], timeout=60)
     require(200 <= support_code < 300 and isinstance(support.get("answer"), str) and support["answer"].strip(),
             "support did not return an answer")
     print("PASS support: returned a non-empty answer")
+
+    dispatch_code, dispatch_status = json_request(base, "GET", "/api/dispatch/status")
+    required_status_fields = {"ready_waiting", "riders_online", "surge_level", "surge_enabled",
+                              "batching_enabled", "batched_assignments", "rate_limit_per_minute"}
+    require(dispatch_code == 200 and required_status_fields == set(dispatch_status),
+            "public dispatch status did not return the expected aggregate response")
+    print("PASS dispatch status: public aggregate endpoint returned the expected fields")
 
 
 def main():
@@ -257,8 +318,10 @@ def main():
     except SmokeFailure as exc:
         print("FAIL smoke test: " + str(exc))
         return 1
-    except (OSError, urllib.error.URLError, ValueError, KeyError, TypeError) as exc:
-        print("FAIL smoke test: request or response error (" + type(exc).__name__ + ")")
+    except Exception as exc:
+        print("FAIL smoke test: request or response error (" + type(exc).__name__ + "; HTTP " +
+              (str(LAST_STATUS) if LAST_STATUS is not None else "unavailable") + "; response body: " +
+              safe_response_body(LAST_BODY) + ")")
         return 1
     return 0
 
