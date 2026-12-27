@@ -146,4 +146,12 @@ The restaurant moves an order through ACCEPTED and READY after the webhook recor
 - SSE is in-memory and single-instance. ETA uses straight-line distance and configured estimates, not a road network or traffic feed.
 - Simulator throughput under 512 MB/0.5 CPU is a local measurement, not proof of a hosted free-tier service limit or a 50,000-order/day production capacity.
 - Gemini can be overloaded or unavailable. The support endpoint falls back to a template based on PostgreSQL and Redis facts; automated tests never call Gemini.
-- Deployment is not performed as part of Modules 1–8. Verify provider free-tier limits and secrets/network settings before deployment.
+- Modules 1–8 were built and tested locally; deployment is described below.
+
+## Later additions (these replace older notes above)
+
+- Batching: a nearby rider already holding an unpicked order from the same restaurant is preferred, within capacity. The second order gets `batch_id` (migration V5).
+- Surge: when waiting orders per free rider pass the threshold, dispatch searches the widest radius, halves the re-offer cooldown and serves the oldest dispatchable order first. An advisory lock serializes dispatch while surge is enabled.
+- Retries: normal dispatch retries stop 15 minutes after READY; a rider location ping or a freed slot wakes stopped orders.
+- Rate limiting: login, registration and support share a limit of 120 requests per minute per client. Counters are held in memory.
+- Deployment: Render (Docker) with Neon PostgreSQL, Render Key Value and CloudAMQP.
