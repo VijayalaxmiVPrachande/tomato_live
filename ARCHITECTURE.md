@@ -155,3 +155,15 @@ The restaurant moves an order through ACCEPTED and READY after the webhook recor
 - Retries: normal dispatch retries stop 15 minutes after READY; a rider location ping or a freed slot wakes stopped orders.
 - Rate limiting: login, registration and support share a limit of 120 requests per minute per client. Counters are held in memory.
 - Deployment: Render (Docker) with Neon PostgreSQL, Render Key Value and CloudAMQP.
+
+## Trade-offs
+
+| Choice | Benefit | Cost |
+|---|---|---|
+| One deployable app | Simple to deploy and debug | Parts cannot scale separately |
+| PostgreSQL enforces dispatch rules | Correct under concurrency | More database work per assignment |
+| Redis for rider positions | Frequent writes stay out of PostgreSQL | Positions are lost if Redis restarts |
+| RabbitMQ with an outbox | Dispatch jobs survive publish failures | Extra service and message quota |
+| SSE for tracking | Simple one-way updates | Held in memory on one instance |
+| Surge advisory lock | Oldest order can be served first | Dispatch runs one at a time while surge is enabled |
+| Free hosting | No cost | Slow under heavy load |

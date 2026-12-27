@@ -13,6 +13,35 @@ Tomato Live is a Spring Boot API for ordering, signed payment notifications, rid
 
 This is a backend only project; a frontend was optional. The free server sleeps when idle, so the first request can take about two minutes.
 
+## Test logins
+
+Demo customer (public, for testing only): `demo.customer@tomato.test` / `TomatoDemo-2026`, using `POST /api/auth/login`.
+
+For restaurant and rider access, create ready-to-use actors with tokens:
+
+```sh
+curl -X POST https://tomato-live-3kfl.onrender.com/api/eval/actors \
+  -H 'Content-Type: application/json' \
+  -d '{"riders":2,"restaurants":1,"customers":1,"near":{"lat":12.97,"lng":77.59},"rider_capacity":2}'
+```
+
+Publicly registered restaurant and rider accounts do not yet get a location or capacity profile, so use these actors for the order flow. There is no admin test login. For an admin login, set both `ADMIN_EMAIL` and `ADMIN_PASSWORD` before startup.
+
+## Feature status
+
+| Item | Status |
+|---|---|
+| M1 Auth and roles | Working, with the profile and admin gaps noted above |
+| M2 State machine and idempotency | Working |
+| M3 Rider locations | Working |
+| M4 Dispatch | Working |
+| M5 Live tracking and ETA | Working |
+| M6 Payments | Working |
+| M7 AI support | Support answers work; delay reason is returned per order, with no separate ops report |
+| G1 Race tests | Done |
+| G2 Simulator | Done |
+| Bonus | Rate limiting checked live; batching and surge tested locally and enabled live |
+
 ## Where it is deployed, and why
 
 | Service | Used for | Why |
@@ -81,7 +110,7 @@ See `.env.example`. The live service needs `DATABASE_URL`, `REDIS_URL`, `RABBITM
 
 ## API use
 
-Register an account and log in. Public registration supports `CUSTOMER`, `RESTAURANT`, or `RIDER`; it cannot create an admin. Login returns a 24-hour JWT.
+Register an account and log in. Public registration supports `CUSTOMER`, `RESTAURANT`, or `RIDER`; it cannot create an admin. Login returns a 24-hour JWT. To provision an admin, set both `ADMIN_EMAIL` and `ADMIN_PASSWORD` before startup. The email is lowercased and the password is stored as a BCrypt hash. Startup creates the user only if the email is absent; it does not change an existing user's role or password. Leave either variable empty to skip provisioning.
 
 ```http
 POST /api/auth/register
@@ -164,7 +193,7 @@ Batching prefers a nearby rider who already holds a READY, unpicked order from t
 - Redis rider positions are lost when Redis restarts.
 - Rate-limit counters are held in each app process and reset on restart.
 - The rate limiter trusts the first `X-Forwarded-For` address, which a client can fake.
-- There is no public way to create an admin account.
+- Public registration cannot create an admin; startup provisioning requires both `ADMIN_EMAIL` and `ADMIN_PASSWORD`.
 
 ## Next improvements
 
@@ -175,9 +204,15 @@ These are not implemented yet:
 - Trust only the proxy-added client address for rate limiting, and share the counters in Redis.
 - Use road routing and traffic data for a better ETA.
 - Split rider positions by city or area as traffic grows.
-- Add a secure way to create admin accounts, and an operations view of delay reasons.
+- Add an admin management workflow, and an operations view of delay reasons.
 - Add metrics and alerts for assignment time and queue backlog.
 
-## How AI was used
+## AI usage log
 
-AI assistance was used to draft implementation and documentation and to help inspect errors from builds and live requests. Tests and real requests were run locally; this is not an independent security or production-readiness review. Gemini is not called by automated tests. A real support call can fail due to provider availability, in which case the API uses its tested template fallback.
+| Tool | Used for |
+|---|---|
+| Codex | Writing code, tests and documentation from my prompts, and fixing errors |
+| Claude | Planning, design guidance, prompts, review of reports and documentation |
+| Gemini (inside the app) | Wording of customer support answers from order tools |
+
+Checks: automated tests, a local load simulator and a live smoke test. This is not an independent security review.
